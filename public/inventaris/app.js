@@ -14,6 +14,14 @@
     const u = d.toLocaleTimeString("nl-BE", { hour: "2-digit", minute: "2-digit" });
     return vandaag ? u : d.toLocaleDateString("nl-BE", { day: "2-digit", month: "2-digit" }) + " " + u;
   }
+  // Rek = de letter(s) vooraan: "A/78/H" → "A", "Z91A" → "Z". Vrije tekst → "OVERIGE", geen locatie → "-".
+  function rekVan(loc) {
+    const t = String(loc || "").trim().toUpperCase();
+    if (!t) return "-";
+    const m = t.match(/^([A-Z]{1,3})(?=\s*[/\-.]?\s*\d|\s*\/)/);
+    return m ? m[1] : "OVERIGE";
+  }
+  const rekNaam = (r) => (r === "-" ? "Zonder locatie" : r === "OVERIGE" ? "Overige locaties" : "Rek " + r);
   const opslag = {
     get: (k, d) => { try { const v = localStorage.getItem("inv_" + k); return v === null ? d : JSON.parse(v); } catch (_) { return d; } },
     set: (k, v) => { try { localStorage.setItem("inv_" + k, JSON.stringify(v)); } catch (_) {} },
@@ -77,8 +85,7 @@
     st.catalogus = d.versie;
     st.artikels = d.artikels.map(([id, sku, naam, loc, stock, bc]) => {
       const lc = String(loc || "");
-      const delen = lc.toUpperCase().split(/\s*\/\s*/);
-      return { id, sku, naam, loc: lc, stock: Number(stock) || 0, skuC: schoon(sku), bc: bc || "", rek: delen.length >= 3 ? delen.slice(0, 2).join("/") : lc.toUpperCase(), z: (sku + " " + naam + " " + lc).toLowerCase() };
+      return { id, sku, naam, loc: lc, stock: Number(stock) || 0, skuC: schoon(sku), bc: bc || "", rek: rekVan(lc), z: (sku + " " + naam + " " + lc).toLowerCase() };
     });
     st.byId = new Map(st.artikels.map((a) => [a.id, a]));
     vulRekken();
@@ -92,9 +99,10 @@
   function vulRekken() {
     const tel = new Map();
     for (const a of st.artikels) if (a.rek && (a.stock > 0 || st.tellingen.has(a.id))) tel.set(a.rek, (tel.get(a.rek) || 0) + 1);
-    const opts = [...tel.keys()].sort((x, y) => x.localeCompare(y, "nl", { numeric: true }));
+    const achteraan = (r) => (r === "OVERIGE" ? 1 : r === "-" ? 2 : 0);   // "Overige" en "Zonder locatie" onderaan
+    const opts = [...tel.keys()].sort((x, y) => achteraan(x) - achteraan(y) || x.localeCompare(y, "nl", { numeric: true }));
     const huidig = st.rek;
-    $("#rek").innerHTML = `<option value="">Alle rekken</option>` + opts.map((r) => `<option value="${esc(r)}">${esc(r)} (${tel.get(r)})</option>`).join("");
+    $("#rek").innerHTML = `<option value="">Alle rekken</option>` + opts.map((r) => `<option value="${esc(r)}">${esc(rekNaam(r))} (${tel.get(r)})</option>`).join("");
     $("#rek").value = opts.includes(huidig) ? huidig : "";
     st.rek = $("#rek").value;
   }
@@ -182,7 +190,7 @@
       if (a.stock > 0 && (!st.rek || a.rek === st.rek)) { metStock++; if (t) gedaan++; }
       if (t && t.tellers.includes(st.naam)) mijn++;
     }
-    $("#teller-info").textContent = `${r.length} ${r.length === 1 ? "artikel" : "artikels"} · ${st.rek ? "rek " + st.rek + ": " : ""}${gedaan} van ${metStock} met stock geteld`;
+    $("#teller-info").textContent = `${r.length} ${r.length === 1 ? "artikel" : "artikels"} · ${st.rek ? rekNaam(st.rek) + ": " : ""}${gedaan} van ${metStock} met stock geteld`;
     $("#voortgang").textContent = `Jij: ${mijn} ${mijn === 1 ? "artikel" : "artikels"} geteld`;
   }
   let tekenTimer; function tekenStraks() { clearTimeout(tekenTimer); tekenTimer = setTimeout(teken, 150); }
@@ -288,26 +296,58 @@
   });
 
   // ------------------------------------------------ barcode (enkel als de browser het kan)
+  // Android/Chrome: ingebouwde BarcodeDetector. iPhone/Safari: ZXing-lezer (zxing.min.js, pas geladen bij de eerste scan).
   let scanStream = null, scanLoop = null;
+  const FORMATS = ["code_128", "code_39", "code_93", "ean_13", "ean_8", "upc_a", "itf", "codabar", "qr_code", "data_matrix"];
+  function laadZxing() {
+    if (window.ZXing) return Promise.resolve();
+    return new Promise((ok, nok) => { const sc = document.createElement("script"); sc.src = "zxing.min.js"; sc.onload = ok; sc.onerror = () => nok(new Error("Barcodelezer laden mislukt.")); document.head.appendChild(sc); });
+  }
+  async function maakLezer() {
+    if ("BarcodeDetector" in window) {
+      try {
+        const formats = (await BarcodeDetector.getSupportedFormats()).filter((f) => FORMATS.includes(f));
+        if (formats.length) { const det = new BarcodeDetector({ formats }); return async (v) => { const c = await det.detect(v); return c.length ? c[0].rawValue : null; }; }
+      } catch (_) {}
+    }
+    await laadZxing();
+    const Z = window.ZXing, B = Z.BarcodeFormat;
+    const hints = new Map();
+    hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [B.CODE_128, B.CODE_39, B.CODE_93, B.EAN_13, B.EAN_8, B.UPC_A, B.ITF, B.CODABAR, B.QR_CODE, B.DATA_MATRIX]);
+    hints.set(Z.DecodeHintType.TRY_HARDER, true);
+    const reader = new Z.MultiFormatReader(); reader.setHints(hints);
+    const cv = document.createElement("canvas"); const ctx = cv.getContext("2d", { willReadFrequently: true });
+    return async (v) => {
+      const w = v.videoWidth, h = v.videoHeight; if (!w || !h) return null;
+      const sc = Math.min(1, 1280 / w); cv.width = Math.round(w * sc); cv.height = Math.round(h * sc);
+      ctx.drawImage(v, 0, 0, cv.width, cv.height);
+      try { return reader.decode(new Z.BinaryBitmap(new Z.HybridBinarizer(new Z.HTMLCanvasElementLuminanceSource(cv)))).getText(); }
+      catch (_) { return null; } finally { reader.reset(); }
+    };
+  }
   async function startScan() {
+    $("#knop-scan").disabled = true;
     try {
-      const formats = await BarcodeDetector.getSupportedFormats();
-      const det = new BarcodeDetector({ formats: formats.filter((f) => ["code_128", "code_39", "ean_13", "ean_8", "qr_code", "data_matrix", "upc_a", "itf", "codabar", "code_93"].includes(f)) });
-      scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
-      const v = $("#scan-video"); v.srcObject = scanStream; await v.play();
+      const lees = await maakLezer();
+      scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+      const v = $("#scan-video"); v.srcObject = scanStream;
       $("#venster-scan").hidden = false;
+      await v.play();
+      let bezig = false;
       scanLoop = setInterval(async () => {
-        try {
-          const codes = await det.detect(v);
-          if (codes.length) { const raw = codes[0].rawValue; stopScan(); vondCode(raw); }
-        } catch (_) {}
+        if (bezig || !scanStream) return; bezig = true;
+        try { const raw = await lees(v); if (raw && scanStream) { stopScan(); if (navigator.vibrate) navigator.vibrate(80); vondCode(raw); } }
+        catch (_) {} finally { bezig = false; }
       }, 250);
-    } catch (e) { stopScan(); toast("Camera niet beschikbaar: zoek met het artikelnummer.", "fout"); }
+    } catch (e) {
+      stopScan();
+      toast(e && e.name === "NotAllowedError" ? "Geen toegang tot de camera. Sta de camera toe in de instellingen van je browser." : "Camera niet beschikbaar: zoek met het artikelnummer.", "fout");
+    } finally { $("#knop-scan").disabled = false; }
   }
   function stopScan() {
     clearInterval(scanLoop); scanLoop = null;
     if (scanStream) for (const t of scanStream.getTracks()) t.stop();
-    scanStream = null; $("#venster-scan").hidden = true;
+    scanStream = null; $("#scan-video").srcObject = null; $("#venster-scan").hidden = true;
   }
   function vondCode(raw) {
     const c = schoon(raw);
@@ -316,7 +356,7 @@
     $("#zoek").value = raw.trim(); st.zoek = raw.trim(); st.filter = "alles"; zetFilterKnoppen(); teken();
     if (!hits.length) toast("Barcode niet gevonden in de lijst.", "fout");
   }
-  if ("BarcodeDetector" in window && navigator.mediaDevices) $("#knop-scan").hidden = false;
+  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) $("#knop-scan").hidden = false;
   $("#knop-scan").addEventListener("click", startScan);
   $("#scan-sluit").addEventListener("click", stopScan);
 
