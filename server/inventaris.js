@@ -24,6 +24,7 @@ const STATIC = {
   "app.css": ["app.css", "text/css; charset=utf-8"],
   "manifest.webmanifest": ["manifest.webmanifest", "application/manifest+json"],
   "icon.svg": ["icon.svg", "image/svg+xml"],
+  "zxing.min.js": ["zxing.min.js", "text/javascript; charset=utf-8"], // barcodelezer voor iPhone (Safari heeft geen BarcodeDetector)
 };
 const APP_VERSIE = (() => {
   const h = crypto.createHash("sha256");
@@ -51,11 +52,12 @@ function aantalUit(v) {
   const n = r2(parseFloat(t));
   return n <= 100000 ? n : null;
 }
+// Rek = de letter(s) vooraan: "A/78/H" → "A", "Z91A" → "Z", "B-12" → "B". Vrije tekst ("magazijn boven wc") → "OVERIGE".
 function rekVan(loc) {
   const s = str(loc).toUpperCase();
   if (!s) return "";
-  const delen = s.split(/\s*\/\s*/);
-  return delen.length >= 3 ? delen.slice(0, 2).join("/") : s;   // "A/78/H" → rek "A/78"
+  const m = s.match(/^([A-Z]{1,3})(?=\s*[/\-.]?\s*\d|\s*\/)/);
+  return m ? m[1] : "OVERIGE";
 }
 function lokaal(iso, metDatum = true) {
   if (!iso) return "";

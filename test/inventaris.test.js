@@ -165,6 +165,15 @@ function client() {
     assert.deepEqual((await jan("tellingen")).data.tellingen, {});
     assert.equal((await jan("laatste")).data.laatste, null);
   });
+  await t("rekken per letter", async () => {
+    const { rekVan } = require(path.join(ROOT, "server", "inventaris.js"))._internals;
+    assert.equal(rekVan("A/78/H"), "A"); assert.equal(rekVan("a / 10 / b"), "A"); assert.equal(rekVan("Z91A"), "Z");
+    assert.equal(rekVan("B-12"), "B"); assert.equal(rekVan("magazijn boven wc"), "OVERIGE"); assert.equal(rekVan("Klant"), "OVERIGE"); assert.equal(rekVan(""), "");
+  });
+  await t("barcodelezer voor iPhone wordt geserveerd", async () => {
+    const r = await fetch(`${BASE}/inventaris/zxing.min.js`);
+    assert.equal(r.status, 200); assert.match(await r.text(), /MultiFormatReader/);
+  });
   await t("Stockviewer blijft onaangeroerd (/stock antwoordt nog)", async () => {
     assert.equal((await fetch(`${BASE}/stock/`)).status, 200);
   });
