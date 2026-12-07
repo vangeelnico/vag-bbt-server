@@ -1,0 +1,12 @@
+{
+  "name": "VAG Inventaris onderdelen",
+  "short_name": "Inventaris",
+  "lang": "nl-BE",
+  "start_url": "/inventaris/",
+  "scope": "/inventaris/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b3d91",
+  "theme_color": "#0b3d91",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

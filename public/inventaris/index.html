@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="nl-BE">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>VAG Inventaris</title>
+<meta name="theme-color" content="#0b3d91">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Inventaris">
+<meta name="format-detection" content="telephone=no">
+<meta name="robots" content="noindex, nofollow">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+
+<!-- ============ AANMELDEN ============ -->
+<section id="scherm-login" class="scherm login" hidden>
+  <form id="login-form" class="login-kaart" autocomplete="off">
+    <h1>Inventaris onderdelen</h1>
+    <p class="sub">VAG N.V. – geef je naam en de pincode</p>
+    <label for="login-naam">Je naam</label>
+    <div id="login-namen" class="chips"></div>
+    <input id="login-naam" name="naam" type="text" maxlength="40" placeholder="bv. Jan" autocapitalize="words" required>
+    <label for="login-pin">Pincode</label>
+    <input id="login-pin" name="pin" type="password" inputmode="numeric" placeholder="••••" required>
+    <button type="submit" class="knop groen groot">Starten</button>
+    <div id="login-fout" class="fout" role="alert"></div>
+  </form>
+</section>
+
+<!-- ============ TELLEN ============ -->
+<section id="scherm-tellen" class="scherm" hidden>
+  <header class="balk">
+    <div class="titel">Inventaris <span id="wie" class="wie"></span></div>
+    <div class="balk-knoppen">
+      <button id="knop-beheer" class="knop klein licht" hidden>Beheer</button>
+      <button id="knop-afmelden" class="knop klein licht">Afmelden</button>
+    </div>
+  </header>
+  <div id="afgesloten-banner" class="banner rood" hidden>De telling is afgesloten – je kan enkel nog kijken.</div>
+  <div id="offline-banner" class="banner oranje" hidden>Geen verbinding met de server – opnieuw verbinden…</div>
+
+  <div class="zoekzone">
+    <div class="zoekrij">
+      <input id="zoek" type="search" placeholder="Zoek artikelnr of omschrijving" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+      <button id="knop-scan" class="knop scan" hidden aria-label="Barcode scannen">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V4h3M18 4h3v3M21 17v3h-3M6 20H3v-3M7 8v8M10 8v8M13 8v8M17 8v8"/></svg>
+      </button>
+    </div>
+    <div class="filters">
+      <button class="filter" data-filter="te-tellen">Nog te tellen</button>
+      <button class="filter" data-filter="geteld">Geteld</button>
+      <button class="filter" data-filter="alles">Alles</button>
+      <select id="rek" aria-label="Locatie of rek"><option value="">Alle rekken</option></select>
+    </div>
+    <div id="teller-info" class="teller-info"></div>
+  </div>
+
+  <main id="lijst" class="lijst" aria-live="polite"></main>
+  <div class="onder-lijst">
+    <button id="knop-meer" class="knop licht" hidden>Meer tonen</button>
+    <button id="knop-onbekend" class="knop oranje groot">Niet gevonden in lijst</button>
+  </div>
+
+  <footer class="voet">
+    <div id="voortgang" class="voortgang">Jij: 0 artikels geteld</div>
+    <button id="knop-ongedaan" class="knop licht">↶ Laatste ongedaan</button>
+  </footer>
+</section>
+
+<!-- ============ BEHEER ============ -->
+<section id="scherm-beheer" class="scherm" hidden>
+  <header class="balk">
+    <div class="titel">Beheer inventaris</div>
+    <div class="balk-knoppen"><button id="knop-terug" class="knop klein licht">← Tellen</button></div>
+  </header>
+  <div class="beheer">
+    <div id="beheer-status" class="banner" hidden></div>
+    <div class="tegels">
+      <div class="tegel"><div class="getal" id="b-met-stock">–</div><div class="lbl">artikels met stock</div></div>
+      <div class="tegel"><div class="getal" id="b-geteld">–</div><div class="lbl">daarvan geteld</div></div>
+      <div class="tegel"><div class="getal" id="b-nog">–</div><div class="lbl">nog te tellen</div></div>
+      <div class="tegel"><div class="getal" id="b-netto">–</div><div class="lbl">totaal verschil</div></div>
+    </div>
+    <div class="voortgangsbalk"><div id="b-balk"></div></div>
+    <p class="detail" id="b-detail"></p>
+
+    <div class="knoppenrij">
+      <button id="b-vernieuwen" class="knop blauw">BBT-stock vernieuwen</button>
+      <button id="b-export" class="knop blauw">Excel nu exporteren</button>
+      <button id="b-download" class="knop licht">Excel downloaden</button>
+      <button id="b-afsluiten" class="knop rood">Telling afsluiten</button>
+      <button id="b-heropenen" class="knop oranje" hidden>Telling heropenen</button>
+    </div>
+    <p class="detail" id="b-excel"></p>
+
+    <h2>Per teller</h2>
+    <table class="tabel"><thead><tr><th>Teller</th><th>Artikels</th><th>Lijnen</th><th>Onbekend</th><th>Laatst</th></tr></thead><tbody id="b-tellers"></tbody></table>
+
+    <h2 class="gevaar-titel">Reset</h2>
+    <p class="detail">Wist alle tellingen (bv. na het testen, voor de echte telling begint). Er wordt eerst een reservekopie van de Excel gemaakt. De artikellijst uit BBT blijft staan.</p>
+    <button id="b-reset" class="knop rood">Alles resetten…</button>
+  </div>
+</section>
+
+<!-- ============ TELVENSTER ============ -->
+<div id="venster" class="venster" hidden role="dialog" aria-modal="true" aria-labelledby="v-sku">
+  <div class="venster-kaart">
+    <div class="v-kop">
+      <div><div id="v-sku" class="v-sku"></div><div id="v-naam" class="v-naam"></div></div>
+      <button id="v-sluit" class="knop klein licht" aria-label="Sluiten">✕</button>
+    </div>
+    <div id="v-info" class="v-info"></div>
+    <div id="v-waarschuwing" class="waarschuwing" hidden>
+      <div id="v-waarschuwing-tekst"></div>
+      <div class="keuze">
+        <button class="knop keuze-knop" data-modus="bijtellen">Bijtellen<small>(ligt ook op andere plaats)</small></button>
+        <button class="knop keuze-knop" data-modus="vervangen">Vervangen<small>(vorige telling was fout)</small></button>
+      </div>
+    </div>
+    <div class="teller">
+      <button class="knop stap" data-stap="-1">−1</button>
+      <input id="v-aantal" type="text" inputmode="decimal" autocomplete="off" aria-label="Aantal">
+      <button class="knop stap" data-stap="1">+1</button>
+      <button class="knop stap" data-stap="5">+5</button>
+    </div>
+    <label for="v-locatie" class="v-lbl">Locatie/rek</label>
+    <input id="v-locatie" type="text" maxlength="60" autocomplete="off" autocapitalize="characters">
+    <div id="v-fout" class="fout" role="alert"></div>
+    <button id="v-opslaan" class="knop groen groot">Opslaan</button>
+  </div>
+</div>
+
+<!-- ============ ONBEKEND ARTIKEL ============ -->
+<div id="venster-onbekend" class="venster" hidden role="dialog" aria-modal="true">
+  <form id="onbekend-form" class="venster-kaart" autocomplete="off">
+    <div class="v-kop"><div class="v-sku">Niet gevonden in lijst</div><button type="button" id="o-sluit" class="knop klein licht" aria-label="Sluiten">✕</button></div>
+    <p class="detail">Vul in wat op het etiket staat. Dit komt in het tabblad "Nieuw of onbekend".</p>
+    <label class="v-lbl" for="o-sku">Artikelnummer</label><input id="o-sku" type="text" maxlength="40" autocapitalize="characters">
+    <label class="v-lbl" for="o-naam">Omschrijving</label><input id="o-naam" type="text" maxlength="120">
+    <label class="v-lbl" for="o-aantal">Aantal</label><input id="o-aantal" type="text" inputmode="decimal" value="1">
+    <label class="v-lbl" for="o-locatie">Locatie/rek</label><input id="o-locatie" type="text" maxlength="60" autocapitalize="characters">
+    <div id="o-fout" class="fout" role="alert"></div>
+    <button type="submit" class="knop groen groot">Opslaan</button>
+  </form>
+</div>
+
+<!-- ============ SCANNER ============ -->
+<div id="venster-scan" class="venster donker" hidden role="dialog" aria-modal="true">
+  <div class="scan-kaart">
+    <video id="scan-video" playsinline muted></video>
+    <div class="scan-kader"></div>
+    <div class="scan-tekst">Richt de camera op de barcode</div>
+    <button id="scan-sluit" class="knop licht groot">Stoppen</button>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+</body>
+</html>
