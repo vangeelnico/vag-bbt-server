@@ -30,6 +30,7 @@ if (!API_KEY) log("LET OP: BBT_API_KEY ontbreekt – enkel de testomgeving zal w
 
 const RESOURCE = PUBLIC_URL + "/mcp";
 const handleStock = require("./stockviewer.js")({ bbtPost, log, DATA_DIR }); // web-app /stock (zie stockviewer.js)
+const handleInventaris = require("./inventaris.js")({ bbtPost, log, DATA_DIR }); // inventaris-app /inventaris (zie inventaris.js)
 
 // ---------------------------------------------------------------- opslag (tokens enkel als hash)
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -293,6 +294,7 @@ const server = http.createServer(async (req, res) => {
     if (p === "/token") return await handleToken(req, res);
     if (p === "/mcp") return await handleMcp(req, res);
     if (url.pathname === "/stock" || url.pathname.startsWith("/stock/")) return await handleStock(req, res, url);
+    if (url.pathname === "/inventaris" || url.pathname.startsWith("/inventaris/")) return await handleInventaris(req, res, url);
     send(res, 404, "Niet gevonden");
   } catch (e) {
     log("http-fout", req.method, p, e && e.stack ? e.stack : e);

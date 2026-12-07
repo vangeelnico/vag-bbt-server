@@ -116,6 +116,14 @@ Deel-knop > **Zet op beginscherm**. Open de app via het nieuwe icoon en log éé
 - Locatienamen en welke locatie "Direct beschikbaar" geeft: `server/stock-locaties.json`.
   Eigen versie mag in `C:\vag-bbt\data\stock-locaties.json` (heeft voorrang, overleeft updates).
 
+## Inventaris onderdelen (gsm/tablet)
+Jaarlijkse telling van de onderdelenstock: `https://xxx.ngrok-free.app/inventaris/`.
+Draait in dezelfde server en via dezelfde ngrok-tunnel als de Stockviewer. Handleiding: **[INVENTARIS-LEESMIJ.md](INVENTARIS-LEESMIJ.md)**.
+- Code: `server/inventaris.js`, `server/inventaris-xlsx.js`, `public/inventaris/`, test `node test/inventaris.test.js`
+- Starten/controleren: `windows\start-inventaris.cmd` (als administrator)
+- Tellingen: `C:\vag-bbt\data\inventaris.sqlite` – Excel: `C:\vag-bbt\export\inventaris\`
+- Vereist Node 22.13 of nieuwer (ingebouwde SQLite).
+
 ## Problemen
 - Logbestand: `C:\vag-bbt\logs\server.log`
 - Werkt de server lokaal? Browser op de pc: `http://127.0.0.1:8787/`
