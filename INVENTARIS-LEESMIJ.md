@@ -23,11 +23,14 @@ Meldt het script dat Node te oud is: `winget upgrade OpenJS.NodeJS.LTS` en het s
 
 ## 3. Tellen
 - **Zoeken** op artikelnummer (met of zonder spaties/punten) of omschrijving.
-- **Scannen**: camera-knop naast de zoekbalk (iPhone en Android). De eerste keer vraagt de browser toegang tot de camera → **Sta toe**.
+- **Scannen**: camera-knop naast de zoekbalk (iPhone, iPad en Android). De eerste keer vraagt de browser toegang tot de camera → **Sta toe**.
+  Chrome op iPhone/iPad: zet ook **Instellingen > Chrome > Camera** aan.
   Een barcodescanner die als toetsenbord werkt, kan ook. Eén treffer → het artikel opent meteen.
 - Filters: **Nog te tellen** (artikels met BBT-stock die nog niemand telde), **Geteld**, **Alles**, en per **rek**
   (per letter: A/78/H valt onder rek A; vrije tekst zoals "magazijn boven wc" onder "Overige locaties").
-- Tik op een artikel → aantal met **−1 / +1 / +5** of typ het → **Locatie/rek** nakijken → groene knop **Opslaan**.
+- Tik op een artikel → het aantal staat standaard op de **BBT-stock**. Klopt het, dan meteen **Opslaan**;
+  anders aanpassen met **−1 / +1 / +5** of typen → **Locatie/rek** nakijken → groene knop **Opslaan**.
+  Al geteld en je kiest **Bijtellen**: het aantal springt naar 0 (tel enkel wat hier extra ligt).
 - Getelde artikels krijgen bij iedereen meteen een groene vink met naam en uur.
 - Al geteld door iemand anders? De app vraagt: **Bijtellen** (ligt ook op een andere plaats) of **Vervangen** (vorige telling was fout).
 - Artikel niet in de lijst: oranje knop **Niet gevonden in lijst**.

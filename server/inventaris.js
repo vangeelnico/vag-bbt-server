@@ -32,7 +32,7 @@ const APP_VERSIE = (() => {
   return h.digest("hex").slice(0, 12);
 })();
 const CSP = [
-  "default-src 'self'", "script-src 'self'", "style-src 'self'", "img-src 'self' data: blob:", "media-src 'self' blob:",
+  "default-src 'self'", "script-src 'self'", "style-src 'self'", "img-src 'self' data: blob:", "media-src 'self' blob: mediastream:", // mediastream: nodig voor de camera op iPhone/iPad (WebKit)
   "connect-src 'self'", "manifest-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'self'", "object-src 'none'",
 ].join("; ");
 const TZ = "Europe/Brussels";

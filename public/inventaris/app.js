@@ -7,6 +7,7 @@
   const schoon = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
   const getal = (n) => Number(n || 0).toLocaleString("nl-BE", { maximumFractionDigits: 2 });
   const euro = (n) => Number(n || 0).toLocaleString("nl-BE", { style: "currency", currency: "EUR" });
+  const invoer = (n) => String(Math.max(0, Math.round((Number(n) || 0) * 100) / 100)).replace(".", ",");
   const parseAantal = (v) => { const s = String(v ?? "").trim().replace(",", "."); if (s === "" || !/^\d*\.?\d*$/.test(s)) return NaN; return Math.round(parseFloat(s) * 100) / 100; };
   function tijd(iso) {
     if (!iso) return "";
@@ -214,7 +215,7 @@
     st.open = a; st.modus = "";
     $("#v-sku").textContent = a.sku; $("#v-naam").textContent = a.naam || "";
     $("#v-info").innerHTML = `<span>📍 Locatie BBT: <b>${esc(a.loc) || "–"}</b></span><span>BBT-stock: <b>${getal(a.stock)}</b></span>`;
-    $("#v-aantal").value = "0";
+    $("#v-aantal").value = st.tellingen.get(a.id) ? "0" : invoer(a.stock);   // standaard de BBT-stock: klopt het, dan meteen Opslaan
     $("#v-locatie").value = opslag.get("locatie", "") || a.loc || "";
     $("#v-fout").textContent = "";
     toonWaarschuwing();
@@ -233,7 +234,10 @@
   function sluitTel() { $("#venster").hidden = true; st.open = null; }
   $("#v-sluit").addEventListener("click", sluitTel);
   $("#venster").addEventListener("click", (e) => { if (e.target.id === "venster") sluitTel(); });
-  for (const b of $$(".keuze-knop")) b.addEventListener("click", () => { st.modus = b.dataset.modus; toonWaarschuwing(); $("#v-fout").textContent = ""; });
+  for (const b of $$(".keuze-knop")) b.addEventListener("click", () => {
+    st.modus = b.dataset.modus; toonWaarschuwing(); $("#v-fout").textContent = "";
+    if (st.open) $("#v-aantal").value = st.modus === "vervangen" ? invoer(st.open.stock) : "0";   // bijtellen: enkel wat hier extra ligt
+  });
   for (const b of $$(".stap")) b.addEventListener("click", () => {
     const v = parseAantal($("#v-aantal").value); const n = (Number.isFinite(v) ? v : 0) + Number(b.dataset.stap);
     $("#v-aantal").value = String(Math.max(0, Math.round(n * 100) / 100)).replace(".", ",");
@@ -325,14 +329,25 @@
       catch (_) { return null; } finally { reader.reset(); }
     };
   }
+  async function vraagCamera() {
+    try { return await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }); }
+    catch (e) {
+      if (e && e.name === "NotAllowedError") throw e;
+      return await navigator.mediaDevices.getUserMedia({ video: true, audio: false });   // terugval: gelijk welke camera
+    }
+  }
   async function startScan() {
     $("#knop-scan").disabled = true;
+    let stap = "camera";
     try {
-      const lees = await maakLezer();
-      scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
-      const v = $("#scan-video"); v.srcObject = scanStream;
+      scanStream = await vraagCamera();                       // eerst de camera (dicht bij de tik van de gebruiker)
+      const v = $("#scan-video");
+      v.muted = true; v.setAttribute("playsinline", ""); v.srcObject = scanStream;
       $("#venster-scan").hidden = false;
-      await v.play();
+      stap = "video";
+      try { await v.play(); } catch (e) { if (e && e.name !== "AbortError") throw e; }
+      stap = "lezer";
+      const lees = await maakLezer();
       let bezig = false;
       scanLoop = setInterval(async () => {
         if (bezig || !scanStream) return; bezig = true;
@@ -341,7 +356,10 @@
       }, 250);
     } catch (e) {
       stopScan();
-      toast(e && e.name === "NotAllowedError" ? "Geen toegang tot de camera. Sta de camera toe in de instellingen van je browser." : "Camera niet beschikbaar: zoek met het artikelnummer.", "fout");
+      const detail = e ? `${e.name || "Fout"} bij ${stap}${e.message ? ": " + e.message : ""}` : stap;
+      toast(e && e.name === "NotAllowedError" && stap === "camera"
+        ? "Geen toegang tot de camera. iPhone/iPad: Instellingen > Chrome > Camera aanzetten, en in de app 'Sta toe' kiezen."
+        : `Camera niet beschikbaar – zoek met het artikelnummer. (${detail})`, "fout");
     } finally { $("#knop-scan").disabled = false; }
   }
   function stopScan() {
