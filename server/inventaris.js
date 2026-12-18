@@ -93,6 +93,12 @@ module.exports = function createInventaris({ bbtPost, log, DATA_DIR }) {
   const PIN = String(process.env.INVENTARIS_PIN || "").trim();
   const ADMIN_PIN = String(process.env.INVENTARIS_ADMIN_PIN || "").trim();
   const FIXTURE = process.env.INVENTARIS_FIXTURE || ""; // enkel voor testen: JSON-bestand i.p.v. BBT
+  const ORDERS_FIXTURE = process.env.INVENTARIS_ORDERS_FIXTURE || ""; // idem voor de orders (reservaties)
+  // Reservaties = artikellijnen op orders die nog niet afgesloten zijn. BBT trekt die al af van current_stock,
+  // maar de stukken zijn nog van ons. Verwacht bij de telling = vrije BBT-stock + gereserveerd.
+  const RES_MAANDEN = Math.max(1, Math.min(60, parseInt(process.env.INVENTARIS_RESERVATIE_MAANDEN || "24", 10) || 24));
+  const RES_TYPES = new Set(String(process.env.INVENTARIS_RESERVATIE_TYPES || "1,3,5,6").split(",").map((x) => Number(x.trim())).filter(Boolean)); // werkorder, leveringsbon, bestelbon, ticket
+  const GESLOTEN = new Set([1, 5, 6]); // BBT-orderstatus: gefactureerd, geannuleerd, gearchiveerd
   const EXPORT_DIR = path.resolve(process.env.INVENTARIS_EXPORT_DIR
     || path.join(process.env.BBT_EXPORT_DIR || path.join(DATA_DIR, "..", "export"), "inventaris"));
 
@@ -133,15 +139,20 @@ module.exports = function createInventaris({ bbtPost, log, DATA_DIR }) {
     CREATE TABLE IF NOT EXISTS instellingen (k TEXT PRIMARY KEY, v TEXT);
     CREATE TABLE IF NOT EXISTS sessies (hash TEXT PRIMARY KEY, naam TEXT NOT NULL, beheer INTEGER NOT NULL, exp INTEGER NOT NULL);
   `);
+  // Nieuwere kolommen (bestaande databanken bijwerken)
+  const kolommen = (t) => new Set(db.prepare(`PRAGMA table_info(${t})`).all().map((c) => c.name));
+  if (!kolommen("artikels").has("gereserveerd")) db.exec("ALTER TABLE artikels ADD COLUMN gereserveerd REAL NOT NULL DEFAULT 0");
+  if (!kolommen("artikels").has("orders")) db.exec("ALTER TABLE artikels ADD COLUMN orders TEXT NOT NULL DEFAULT ''");
+  if (!kolommen("tellingen").has("gereserveerd")) db.exec("ALTER TABLE tellingen ADD COLUMN gereserveerd REAL"); // gereserveerd op het moment van tellen
   const q = {
     get: db.prepare("SELECT v FROM instellingen WHERE k = ?"),
     set: db.prepare("INSERT INTO instellingen (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v"),
     artikel: db.prepare("SELECT * FROM artikels WHERE id = ?"),
-    alleArtikels: db.prepare("SELECT id, sku, sku_clean, naam, bbt_stock, locatie, rek, prijs, barcode_clean FROM artikels ORDER BY rek, locatie, sku_clean"),
+    alleArtikels: db.prepare("SELECT id, sku, sku_clean, naam, bbt_stock, gereserveerd, orders, locatie, rek, prijs, barcode_clean FROM artikels ORDER BY rek, locatie, sku_clean"),
     actief: db.prepare("SELECT * FROM tellingen WHERE ongedaan = 0 AND vervangen_door IS NULL ORDER BY id"),
     actiefArtikel: db.prepare("SELECT * FROM tellingen WHERE artikel_id = ? AND ongedaan = 0 AND vervangen_door IS NULL ORDER BY id"),
     alleLijnen: db.prepare("SELECT * FROM tellingen ORDER BY id"),
-    insert: db.prepare("INSERT INTO tellingen (artikel_id, sku, naam, aantal, bbt_stock, prijs, locatie, teller, tijd, modus) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+    insert: db.prepare("INSERT INTO tellingen (artikel_id, sku, naam, aantal, bbt_stock, gereserveerd, prijs, locatie, teller, tijd, modus) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
     vervang: db.prepare("UPDATE tellingen SET vervangen_door = ? WHERE artikel_id = ? AND ongedaan = 0 AND vervangen_door IS NULL AND id <> ?"),
     laatsteEigen: db.prepare("SELECT * FROM tellingen WHERE teller = ? AND ongedaan = 0 AND vervangen_door IS NULL ORDER BY id DESC LIMIT 1"),
     maakOngedaan: db.prepare("UPDATE tellingen SET ongedaan = 1 WHERE id = ?"),
@@ -174,6 +185,9 @@ module.exports = function createInventaris({ bbtPost, log, DATA_DIR }) {
       const raw = FIXTURE ? readJson(FIXTURE, []) : await bbtPost("/stock/getArticles/", { webshop: "0", includingInactive: "0" });
       const lijst = mainArray(raw).filter((a) => a && typeof a === "object" && Number(a.active) === 1 && Number(a.track_stock) === 1);
       if (!lijst.length) throw new Error("BBT gaf geen artikels terug.");
+      let res = null, resFout = "";
+      try { res = reservaties(await haalOrders(), lijst); }
+      catch (e) { resFout = "Reservaties ophalen mislukt: " + e.message; log("INVENTARIS: " + resFout); }
       const nu = new Date().toISOString();
       const ids = new Set();
       transactie(() => {
@@ -188,11 +202,18 @@ module.exports = function createInventaris({ bbtPost, log, DATA_DIR }) {
         const geteld = new Set(db.prepare("SELECT DISTINCT artikel_id FROM tellingen WHERE artikel_id IS NOT NULL").all().map((r) => r.artikel_id));
         const del = db.prepare("DELETE FROM artikels WHERE id = ?");
         for (const r of db.prepare("SELECT id FROM artikels").all()) if (!ids.has(r.id) && !geteld.has(r.id)) del.run(r.id);
+        if (res) {   // lukt het ophalen niet, dan blijven de vorige reservaties staan
+          db.exec("UPDATE artikels SET gereserveerd = 0, orders = ''");
+          const upd = db.prepare("UPDATE artikels SET gereserveerd = ?, orders = ? WHERE id = ?");
+          for (const [id, r] of res) upd.run(r.aantal, [...r.orders].slice(0, 12).join(", ") + (r.orders.size > 12 ? " …" : ""), id);
+          zet("reservatie_tijd", nu);
+        }
+        zet("reservatie_fout", resFout);
         zet("catalogus_tijd", nu);
         zet("catalogus_versie", Number(instelling("catalogus_versie", "0")) + 1);
       });
       catalogusCache = null;
-      log(`INVENTARIS: ${ids.size} artikels geladen${FIXTURE ? " (testbestand)" : " uit BBT"}`);
+      log(`INVENTARIS: ${ids.size} artikels geladen${FIXTURE ? " (testbestand)" : " uit BBT"}${res ? `, ${res.size} met reservatie op een open order` : ""}`);
       broadcast("catalogus", { versie: catalogusVersie() });
       wijziging();
       return ids.size;
@@ -200,11 +221,49 @@ module.exports = function createInventaris({ bbtPost, log, DATA_DIR }) {
     return catalogusBezig;
   }
   const catalogusVersie = () => Number(instelling("catalogus_versie", "0"));
+
+  // Open orders van de laatste RES_MAANDEN maanden ophalen (per maand, 3 tegelijk).
+  async function haalOrders() {
+    if (FIXTURE) return ORDERS_FIXTURE ? mainArray(readJson(ORDERS_FIXTURE, [])) : [];
+    const nu = new Date(); const perioden = [];
+    const d = (x) => x.toISOString().slice(0, 10);
+    for (let i = 0; i < RES_MAANDEN; i++) {
+      const van = new Date(Date.UTC(nu.getUTCFullYear(), nu.getUTCMonth() - i, 1));
+      const tot = new Date(Date.UTC(van.getUTCFullYear(), van.getUTCMonth() + 1, 0));
+      perioden.push([d(van), d(tot)]);
+    }
+    const uit = [];
+    for (let i = 0; i < perioden.length; i += 3) {
+      const delen = await Promise.all(perioden.slice(i, i + 3).map(([from, to]) => bbtPost("/orders/", { from, to })));
+      for (const x of delen) uit.push(...mainArray(x));
+    }
+    return uit;
+  }
+  // Per artikel: hoeveel staat er op open orders, en op welke.
+  function reservaties(orders, artikels) {
+    const perSku = new Map();
+    for (const a of artikels) { const k = schoon(a.stock_number_clean || a.stock_number); if (k && !perSku.has(k)) perSku.set(k, Number(a.id)); }
+    const per = new Map(); const gezien = new Set();
+    for (const o of orders) {
+      if (!o || typeof o !== "object" || !RES_TYPES.has(Number(o.order_type)) || GESLOTEN.has(Number(o.invoiced))) continue;
+      if (gezien.has(o.id)) continue; gezien.add(o.id);   // dubbel bij overlappende periodes
+      for (const l of Array.isArray(o.order_content) ? o.order_content : []) {
+        const id = perSku.get(schoon(l && l.product_id)); if (id === undefined) continue;
+        const n = num(l.amount); if (!n) continue;
+        const r = per.get(id) || { aantal: 0, orders: new Set() };
+        r.aantal = r2(r.aantal + n); r.orders.add(str(o.order_number_full || o.order_number || o.id));
+        per.set(id, r);
+      }
+    }
+    for (const [id, r] of per) if (r.aantal <= 0) per.delete(id);
+    return per;
+  }
+  const totaal = (a) => r2(num(a.bbt_stock) + num(a.gereserveerd));   // vrij + gereserveerd
   function catalogus() {
     const v = catalogusVersie();
     if (catalogusCache && catalogusCache.versie === v) return catalogusCache;
-    // Compact: [id, artikelnr, omschrijving, locatie, BBT-stock, barcode_clean]
-    const rijen = q.alleArtikels.all().map((a) => [a.id, a.sku, a.naam, a.locatie, a.bbt_stock, a.barcode_clean && a.barcode_clean !== a.sku_clean ? a.barcode_clean : ""]);
+    // Compact: [id, artikelnr, omschrijving, locatie, BBT-stock vrij, barcode_clean, gereserveerd, orders]
+    const rijen = q.alleArtikels.all().map((a) => [a.id, a.sku, a.naam, a.locatie, a.bbt_stock, a.barcode_clean && a.barcode_clean !== a.sku_clean ? a.barcode_clean : "", a.gereserveerd || 0, a.orders || ""]);
     const json = Buffer.from(JSON.stringify({ versie: v, bijgewerkt: instelling("catalogus_tijd"), artikels: rijen }));
     catalogusCache = { versie: v, json, gz: zlib.gzipSync(json) };
     return catalogusCache;
@@ -216,7 +275,12 @@ module.exports = function createInventaris({ bbtPost, log, DATA_DIR }) {
     for (const l of lijnen) {
       if (l.artikel_id === null || l.artikel_id === undefined) { onbekend.push(l); continue; }
       let s = perArtikel.get(l.artikel_id);
-      if (!s) { s = { id: l.artikel_id, geteld: 0, bbt: l.bbt_stock, tellers: [], locaties: [], tijd: l.tijd, lijnen: [] }; perArtikel.set(l.artikel_id, s); }
+      if (!s) {
+        // Telling van vóór de reservaties (kolom leeg): neem de huidige reservatie van het artikel.
+        const res = l.gereserveerd === null || l.gereserveerd === undefined ? num((q.artikel.get(l.artikel_id) || {}).gereserveerd) : num(l.gereserveerd);
+        s = { id: l.artikel_id, geteld: 0, bbt: l.bbt_stock, res, verwacht: r2(num(l.bbt_stock) + res), tellers: [], locaties: [], tijd: l.tijd, lijnen: [] };
+        perArtikel.set(l.artikel_id, s);
+      }
       s.geteld = r2(s.geteld + l.aantal);
       if (!s.tellers.includes(l.teller)) s.tellers.push(l.teller);
       if (l.locatie && !s.locaties.includes(l.locatie)) s.locaties.push(l.locatie);
@@ -252,20 +316,22 @@ module.exports = function createInventaris({ bbtPost, log, DATA_DIR }) {
     const art = new Map(q.alleArtikels.all().map((a) => [a.id, a]));
     const tellingRij = (s) => {
       const a = art.get(s.id) || {};
-      const prijs = num(a.prijs); const verschil = r2(s.geteld - num(s.bbt));
-      return { verschil, waarde: r2(verschil * prijs), rij: [a.sku || "", a.naam || "", a.locatie || "", s.locaties.join(", "), num(s.bbt), s.geteld, verschil, prijs, r2(verschil * prijs), s.tellers.join(", "), lokaal(s.tijd)] };
+      const prijs = num(a.prijs); const verschil = r2(s.geteld - s.verwacht);
+      return { verschil, waarde: r2(verschil * prijs), rij: [a.sku || "", a.naam || "", a.locatie || "", s.locaties.join(", "), num(s.bbt), s.res, s.verwacht, s.geteld, verschil, prijs, r2(verschil * prijs), s.tellers.join(", "), lokaal(s.tijd), a.orders || ""] };
     };
     const kolommen = [
       { titel: "Artikelnr", breedte: 20 }, { titel: "Omschrijving", breedte: 34 }, { titel: "Locatie BBT", breedte: 16 }, { titel: "Geteld op locatie", breedte: 18 },
-      { titel: "BBT-stock bij telling", breedte: 12, type: "getal" }, { titel: "Geteld", breedte: 9, type: "getal" }, { titel: "Verschil (geteld − BBT)", breedte: 12, type: "getal" },
+      { titel: "BBT vrij bij telling", breedte: 11, type: "getal" }, { titel: "Gereserveerd bij telling", breedte: 12, type: "getal" }, { titel: "Verwacht (vrij + gereserveerd)", breedte: 13, type: "getal" },
+      { titel: "Geteld", breedte: 9, type: "getal" }, { titel: "Verschil (geteld − verwacht)", breedte: 12, type: "getal" },
       { titel: "Aankoopprijs", breedte: 13, type: "euro" }, { titel: "Waarde verschil", breedte: 15, type: "euro" }, { titel: "Teller", breedte: 16 }, { titel: "Tijdstip", breedte: 17 },
+      { titel: "Open orders met reservatie (nu)", breedte: 28 },
     ];
     const alle = [...perArtikel.values()].map(tellingRij).sort((x, y) => String(x.rij[2]).localeCompare(String(y.rij[2])) || String(x.rij[0]).localeCompare(String(y.rij[0])));
     const verschillen = alle.filter((x) => x.verschil !== 0).sort((x, y) => Math.abs(y.waarde) - Math.abs(x.waarde));
     const plus = r2(verschillen.reduce((t, x) => t + (x.waarde > 0 ? x.waarde : 0), 0));
     const min = r2(verschillen.reduce((t, x) => t + (x.waarde < 0 ? x.waarde : 0), 0));
-    const nietGeteld = q.alleArtikels.all().filter((a) => a.bbt_stock > 0 && !perArtikel.has(a.id))
-      .map((a) => [a.sku, a.naam, a.locatie, a.bbt_stock, a.prijs, r2(a.bbt_stock * a.prijs)]);
+    const nietGeteld = q.alleArtikels.all().filter((a) => totaal(a) > 0 && !perArtikel.has(a.id))
+      .map((a) => [a.sku, a.naam, a.locatie, a.bbt_stock, a.gereserveerd || 0, totaal(a), a.prijs, r2(totaal(a) * a.prijs), a.orders || ""]);
     const lijnen = q.alleLijnen.all();
     return [
       { naam: "Verschillen", kolommen, voor: [
@@ -279,7 +345,8 @@ module.exports = function createInventaris({ bbtPost, log, DATA_DIR }) {
       { naam: "Alle tellingen", kolommen, rijen: alle.map((x) => x.rij) },
       { naam: "Niet geteld", kolommen: [
         { titel: "Artikelnr", breedte: 20 }, { titel: "Omschrijving", breedte: 34 }, { titel: "Locatie BBT", breedte: 16 },
-        { titel: "BBT-stock nu", breedte: 12, type: "getal" }, { titel: "Aankoopprijs", breedte: 13, type: "euro" }, { titel: "Waarde", breedte: 14, type: "euro" },
+        { titel: "BBT vrij nu", breedte: 11, type: "getal" }, { titel: "Gereserveerd nu", breedte: 12, type: "getal" }, { titel: "Totaal", breedte: 10, type: "getal" },
+        { titel: "Aankoopprijs", breedte: 13, type: "euro" }, { titel: "Waarde", breedte: 14, type: "euro" }, { titel: "Open orders met reservatie", breedte: 28 },
       ], rijen: nietGeteld },
       { naam: "Nieuw of onbekend", kolommen: [
         { titel: "Artikelnr", breedte: 20 }, { titel: "Omschrijving", breedte: 34 }, { titel: "Aantal", breedte: 9, type: "getal" },
@@ -287,9 +354,9 @@ module.exports = function createInventaris({ bbtPost, log, DATA_DIR }) {
       ], rijen: onbekend.map((l) => [l.sku, l.naam, l.aantal, l.locatie, l.teller, lokaal(l.tijd)]) },
       { naam: "Tellijnen (detail)", kolommen: [
         { titel: "Nr", breedte: 7, type: "getal" }, { titel: "Artikelnr", breedte: 20 }, { titel: "Omschrijving", breedte: 30 }, { titel: "Aantal", breedte: 9, type: "getal" },
-        { titel: "BBT-stock bij telling", breedte: 12, type: "getal" }, { titel: "Locatie", breedte: 16 }, { titel: "Teller", breedte: 16 }, { titel: "Tijdstip", breedte: 17 },
+        { titel: "BBT vrij bij telling", breedte: 11, type: "getal" }, { titel: "Gereserveerd bij telling", breedte: 12, type: "getal" }, { titel: "Locatie", breedte: 16 }, { titel: "Teller", breedte: 16 }, { titel: "Tijdstip", breedte: 17 },
         { titel: "Soort", breedte: 11 }, { titel: "Status", breedte: 22 },
-      ], rijen: lijnen.map((l) => [l.id, l.sku, l.naam, l.aantal, l.bbt_stock ?? "", l.locatie, l.teller, lokaal(l.tijd), l.modus,
+      ], rijen: lijnen.map((l) => [l.id, l.sku, l.naam, l.aantal, l.bbt_stock ?? "", l.artikel_id === null || l.gereserveerd === null ? "" : num(l.gereserveerd), l.locatie, l.teller, lokaal(l.tijd), l.modus,
         l.ongedaan ? "ongedaan gemaakt" : l.vervangen_door ? `vervangen door nr ${l.vervangen_door}` : "geldig"]) },
     ];
   }
@@ -318,10 +385,11 @@ module.exports = function createInventaris({ bbtPost, log, DATA_DIR }) {
     const arts = q.alleArtikels.all();
     let metStock = 0, getelMetStock = 0, plus = 0, min = 0, lijnenVerschil = 0;
     const prijs = new Map();
-    for (const a of arts) { prijs.set(a.id, a.prijs); if (a.bbt_stock > 0) { metStock++; if (perArtikel.has(a.id)) getelMetStock++; } }
+    let metReservatie = 0;
+    for (const a of arts) { prijs.set(a.id, a.prijs); if (a.gereserveerd > 0) metReservatie++; if (totaal(a) > 0) { metStock++; if (perArtikel.has(a.id)) getelMetStock++; } }
     for (const s of perArtikel.values()) {
-      const w = r2((s.geteld - num(s.bbt)) * num(prijs.get(s.id)));
-      if (s.geteld !== num(s.bbt)) lijnenVerschil++;
+      const w = r2((s.geteld - s.verwacht) * num(prijs.get(s.id)));
+      if (s.geteld !== s.verwacht) lijnenVerschil++;
       if (w > 0) plus += w; else min += w;
     }
     const tellers = new Map();
@@ -335,6 +403,7 @@ module.exports = function createInventaris({ bbtPost, log, DATA_DIR }) {
       geteld_totaal: perArtikel.size, onbekend: onbekend.length, lijnen_verschil: lijnenVerschil,
       waarde_plus: r2(plus), waarde_min: r2(min), waarde_netto: r2(plus + min),
       tellers: [...tellers.values()].map((t) => ({ naam: t.naam, lijnen: t.lijnen, artikels: t.artikels.size, onbekend: t.onbekend, laatst: t.laatst })).sort((a, b) => b.lijnen - a.lijnen),
+      met_reservatie: metReservatie, reservatie_tijd: instelling("reservatie_tijd"), reservatie_fout: instelling("reservatie_fout"), reservatie_maanden: RES_MAANDEN,
       afgesloten: afgesloten(), gestart: instelling("gestart"), catalogus_tijd: instelling("catalogus_tijd"),
       excel: { map: EXPORT_DIR, bestand: bestandsnaam(), laatst: excel.laatst, fout: excel.fout }, live: klanten.size,
     };
@@ -465,7 +534,7 @@ module.exports = function createInventaris({ bbtPost, log, DATA_DIR }) {
           const sv = samenvatting(bestaand).perArtikel.get(a.id);
           return { conflict: { tellers: sv.tellers, geteld: sv.geteld, lijnen: sv.lijnen.map((l) => [l.teller, l.aantal, l.locatie]) } };
         }
-        const r = q.insert.run(a.id, a.sku, a.naam, aantal, a.bbt_stock, a.prijs, locatie, s.naam, new Date().toISOString(), bestaand.length ? modus : "eerste");
+        const r = q.insert.run(a.id, a.sku, a.naam, aantal, a.bbt_stock, a.gereserveerd || 0, a.prijs, locatie, s.naam, new Date().toISOString(), bestaand.length ? modus : "eerste");
         const id = Number(r.lastInsertRowid);
         if (modus === "vervangen") q.vervang.run(id, a.id, id);
         return { id };
@@ -479,7 +548,7 @@ module.exports = function createInventaris({ bbtPost, log, DATA_DIR }) {
       const sku = str(p.sku).slice(0, 40), naam = str(p.naam).slice(0, 120), aantal = aantalUit(p.aantal);
       if (!sku && !naam) return json(res, 400, { fout: "Vul een artikelnummer of omschrijving in." });
       if (!aantal) return json(res, 400, { fout: "Ongeldig aantal." });
-      const r = q.insert.run(null, sku, naam, aantal, null, null, str(p.locatie).slice(0, 60), s.naam, new Date().toISOString(), "onbekend");
+      const r = q.insert.run(null, sku, naam, aantal, null, null, null, str(p.locatie).slice(0, 60), s.naam, new Date().toISOString(), "onbekend");
       wijziging(null);
       return json(res, 201, { ok: true, id: Number(r.lastInsertRowid) });
     }

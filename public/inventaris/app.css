@@ -121,3 +121,4 @@ h2 { font-size: 20px; margin: 22px 0 10px; }
 .toast.fout { background: var(--rood); }
 .toast.ok { background: var(--groen); }
 @media (max-width: 560px) { .filters { flex-wrap: wrap; } #rek { flex: 1 1 100%; max-width: none; } }
+.kaart .meta .res, .v-info .res { color: #8a4b00; }

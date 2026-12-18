@@ -84,9 +84,11 @@
   async function laadArtikels() {
     const d = await api("artikels");
     st.catalogus = d.versie;
-    st.artikels = d.artikels.map(([id, sku, naam, loc, stock, bc]) => {
+    st.artikels = d.artikels.map(([id, sku, naam, loc, stock, bc, res, ord]) => {
       const lc = String(loc || "");
-      return { id, sku, naam, loc: lc, stock: Number(stock) || 0, skuC: schoon(sku), bc: bc || "", rek: rekVan(lc), z: (sku + " " + naam + " " + lc).toLowerCase() };
+      const vrij = Number(stock) || 0, gres = Number(res) || 0;
+      // tot = wat er verwacht wordt: vrije BBT-stock + gereserveerd op open orders
+      return { id, sku, naam, loc: lc, vrij, res: gres, ord: ord || "", tot: Math.round((vrij + gres) * 100) / 100, skuC: schoon(sku), bc: bc || "", rek: rekVan(lc), z: (sku + " " + naam + " " + lc).toLowerCase() };
     });
     st.byId = new Map(st.artikels.map((a) => [a.id, a]));
     vulRekken();
@@ -99,7 +101,7 @@
   }
   function vulRekken() {
     const tel = new Map();
-    for (const a of st.artikels) if (a.rek && (a.stock > 0 || st.tellingen.has(a.id))) tel.set(a.rek, (tel.get(a.rek) || 0) + 1);
+    for (const a of st.artikels) if (a.rek && (a.tot > 0 || st.tellingen.has(a.id))) tel.set(a.rek, (tel.get(a.rek) || 0) + 1);
     const achteraan = (r) => (r === "OVERIGE" ? 1 : r === "-" ? 2 : 0);   // "Overige" en "Zonder locatie" onderaan
     const opts = [...tel.keys()].sort((x, y) => achteraan(x) - achteraan(y) || x.localeCompare(y, "nl", { numeric: true }));
     const huidig = st.rek;
@@ -149,8 +151,8 @@
     for (const a of st.artikels) {
       const t = st.tellingen.get(a.id);
       if (st.filter === "geteld" && !t) continue;
-      if (st.filter === "te-tellen" && (t || (!q && a.stock <= 0))) continue;
-      if (st.filter === "alles" && !q && !st.rek && a.stock <= 0 && !t) continue; // lege zoekopdracht: enkel artikels met stock
+      if (st.filter === "te-tellen" && (t || (!q && a.tot <= 0))) continue;
+      if (st.filter === "alles" && !q && !st.rek && a.tot <= 0 && !t) continue; // lege zoekopdracht: enkel artikels met stock
       if (st.rek && a.rek !== st.rek) continue;
       let score = 0;
       if (q) {
@@ -159,23 +161,28 @@
         else if (qc.length >= 3 && (a.skuC.includes(qc) || (a.bc && a.bc.includes(qc)))) score = 2;
         else if (woorden.every((w) => a.z.includes(w))) score = 3;
         else continue;
-        if (a.stock <= 0) score += 0.5;
+        if (a.tot <= 0) score += 0.5;
       }
       uit.push([score, a]);
     }
     if (q) uit.sort((x, y) => x[0] - y[0] || x[1].skuC.localeCompare(y[1].skuC));
     return uit.map((x) => x[1]);
   }
+  // Gereserveerd op open orders: zit al niet meer in de vrije BBT-stock, maar ligt (meestal) nog in het magazijn.
+  function resHtml(a, lang) {
+    if (!(a.res > 0)) return "";
+    return `<span class="res">waarvan <b>${getal(a.res)}</b> gereserveerd (vrij ${getal(a.vrij)})${lang && a.ord ? "<br>Orders: " + esc(a.ord) : ""}</span>`;
+  }
   function kaartHtml(a) {
     const t = st.tellingen.get(a.id);
     let vink = "";
     if (t) {
-      const versch = t.geteld !== a.stock;
+      const versch = t.geteld !== a.tot;
       vink = `<div class="vink${versch ? " verschil" : ""}">✓ Geteld: ${getal(t.geteld)} – ${esc(t.tellers.join(", "))} ${esc(tijd(t.tijd))}</div>`;
     }
     return `<button class="kaart${t ? " geteld" : ""}" data-id="${a.id}">
       <div class="sku">${esc(a.sku)}</div><div class="naam">${esc(a.naam) || "<i>(geen omschrijving)</i>"}</div>
-      <div class="meta"><span>📍 <b>${esc(a.loc) || "–"}</b></span><span>BBT-stock: <b>${getal(a.stock)}</b></span></div>${vink}</button>`;
+      <div class="meta"><span>📍 <b>${esc(a.loc) || "–"}</b></span><span>Stock: <b>${getal(a.tot)}</b></span>${resHtml(a)}</div>${vink}</button>`;
   }
   function teken() {
     if ($("#scherm-tellen").hidden) return;
@@ -188,7 +195,7 @@
     let metStock = 0, gedaan = 0, mijn = 0;
     for (const a of st.artikels) {
       const t = st.tellingen.get(a.id);
-      if (a.stock > 0 && (!st.rek || a.rek === st.rek)) { metStock++; if (t) gedaan++; }
+      if (a.tot > 0 && (!st.rek || a.rek === st.rek)) { metStock++; if (t) gedaan++; }
       if (t && t.tellers.includes(st.naam)) mijn++;
     }
     $("#teller-info").textContent = `${r.length} ${r.length === 1 ? "artikel" : "artikels"} · ${st.rek ? rekNaam(st.rek) + ": " : ""}${gedaan} van ${metStock} met stock geteld`;
@@ -214,8 +221,8 @@
     if (!a) return;
     st.open = a; st.modus = "";
     $("#v-sku").textContent = a.sku; $("#v-naam").textContent = a.naam || "";
-    $("#v-info").innerHTML = `<span>📍 Locatie BBT: <b>${esc(a.loc) || "–"}</b></span><span>BBT-stock: <b>${getal(a.stock)}</b></span>`;
-    $("#v-aantal").value = st.tellingen.get(a.id) ? "0" : invoer(a.stock);   // standaard de BBT-stock: klopt het, dan meteen Opslaan
+    $("#v-info").innerHTML = `<span>📍 Locatie BBT: <b>${esc(a.loc) || "–"}</b></span><span>Stock: <b>${getal(a.tot)}</b></span>${resHtml(a, true)}`;
+    $("#v-aantal").value = st.tellingen.get(a.id) ? "0" : invoer(a.tot);   // standaard de verwachte stock (vrij + gereserveerd): klopt het, dan meteen Opslaan
     $("#v-locatie").value = opslag.get("locatie", "") || a.loc || "";
     $("#v-fout").textContent = "";
     toonWaarschuwing();
@@ -236,7 +243,7 @@
   $("#venster").addEventListener("click", (e) => { if (e.target.id === "venster") sluitTel(); });
   for (const b of $$(".keuze-knop")) b.addEventListener("click", () => {
     st.modus = b.dataset.modus; toonWaarschuwing(); $("#v-fout").textContent = "";
-    if (st.open) $("#v-aantal").value = st.modus === "vervangen" ? invoer(st.open.stock) : "0";   // bijtellen: enkel wat hier extra ligt
+    if (st.open) $("#v-aantal").value = st.modus === "vervangen" ? invoer(st.open.tot) : "0";   // bijtellen: enkel wat hier extra ligt
   });
   for (const b of $$(".stap")) b.addEventListener("click", () => {
     const v = parseAantal($("#v-aantal").value); const n = (Number.isFinite(v) ? v : 0) + Number(b.dataset.stap);
@@ -390,6 +397,8 @@
       $("#b-nog").textContent = getal(o.nog_te_tellen);
       $("#b-netto").textContent = euro(o.waarde_netto);
       $("#b-balk").style.width = (o.met_stock ? Math.round(o.geteld_met_stock / o.met_stock * 100) : 0) + "%";
+      $("#b-res").textContent = o.reservatie_fout ? "⚠ " + o.reservatie_fout + " – de vorige reservaties blijven gebruikt."
+        : `${getal(o.met_reservatie)} artikels met een reservatie op een open order (orders van de laatste ${o.reservatie_maanden} maanden, opgehaald ${tijd(o.reservatie_tijd)}). Die tellen mee in "met stock" en in het verwachte aantal.`;
       $("#b-detail").textContent = `${o.geteld_totaal} artikels geteld in totaal (ook zonder BBT-stock) · ${o.lijnen_verschil} met verschil (+${euro(o.waarde_plus)} / ${euro(o.waarde_min)}) · ${o.onbekend} nieuw/onbekend · gestart ${o.gestart} · BBT-stock opgehaald ${tijd(o.catalogus_tijd)} · ${o.live} toestel(len) verbonden`;
       $("#b-excel").textContent = o.excel.fout ? "⚠ " + o.excel.fout : `Excel: ${o.excel.map}\\${o.excel.bestand}${o.excel.laatst ? " – laatst bijgewerkt " + tijd(o.excel.laatst) : ""}`;
       $("#b-tellers").innerHTML = o.tellers.length ? o.tellers.map((t) => `<tr><td>${esc(t.naam)}</td><td>${t.artikels}</td><td>${t.lijnen}</td><td>${t.onbekend}</td><td>${esc(tijd(t.laatst))}</td></tr>`).join("") : `<tr><td colspan="5">Nog niemand geteld.</td></tr>`;
