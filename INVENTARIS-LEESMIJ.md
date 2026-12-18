@@ -26,7 +26,11 @@ Meldt het script dat Node te oud is: `winget upgrade OpenJS.NodeJS.LTS` en het s
 - **Scannen**: camera-knop naast de zoekbalk (iPhone, iPad en Android). De eerste keer vraagt de browser toegang tot de camera → **Sta toe**.
   Chrome op iPhone/iPad: zet ook **Instellingen > Chrome > Camera** aan.
   Een barcodescanner die als toetsenbord werkt, kan ook. Eén treffer → het artikel opent meteen.
-- Filters: **Nog te tellen** (artikels met BBT-stock die nog niemand telde), **Geteld**, **Alles**, en per **rek**
+- **Stock = vrij + gereserveerd.** Stukken die op een open order staan (werkorder, leveringsbon, bestelbon, ticket –
+  niet gefactureerd/geannuleerd/gearchiveerd) liggen meestal nog in het magazijn en worden dus mee geteld.
+  De kaart toont "waarvan X gereserveerd (vrij Y)", het artikel zelf ook de ordernummers.
+  Zit een stuk al in een wagen gemonteerd? Dan ligt het niet meer in het rek: kijk het order na.
+- Filters: **Nog te tellen** (artikels met stock of reservatie die nog niemand telde), **Geteld**, **Alles**, en per **rek**
   (per letter: A/78/H valt onder rek A; vrije tekst zoals "magazijn boven wc" onder "Overige locaties").
 - Tik op een artikel → het aantal staat standaard op de **BBT-stock**. Klopt het, dan meteen **Opslaan**;
   anders aanpassen met **−1 / +1 / +5** of typen → **Locatie/rek** nakijken → groene knop **Opslaan**.
@@ -38,7 +42,7 @@ Meldt het script dat Node te oud is: `winget upgrade OpenJS.NodeJS.LTS` en het s
 
 ## 4. Beheer
 Meld je aan met de **beheerderspincode** → knop **Beheer**.
-- **BBT-stock vernieuwen**: haalt artikels en stock opnieuw uit BBT. Bij elke telling wordt de BBT-stock
+- **BBT-stock vernieuwen**: haalt artikels, stock en reservaties (open orders van de laatste 24 maanden) opnieuw uit BBT. Bij elke telling wordt de BBT-stock
   *op dat moment* bewaard, dus een vernieuwing verandert eerdere tellingen niet.
 - **Excel nu exporteren**: schrijft de Excel meteen weg (gebeurt ook automatisch, ten laatste 20 seconden na elke telling).
 - **Excel downloaden**: de lijst rechtstreeks naar je gsm of laptop.
@@ -50,11 +54,11 @@ Meld je aan met de **beheerderspincode** → knop **Beheer**.
 Map: `C:\vag-bbt\export\inventaris\` – bestand `inventaris_<startdatum>.xlsx`. Tabbladen:
 1. **Verschillen** – totalen bovenaan (aantal lijnen, som +, som −, netto), daaronder enkel de artikels met verschil.
 2. **Alle tellingen** – alle getelde artikels.
-3. **Niet geteld** – artikels met BBT-stock > 0 die nog niemand telde.
+3. **Niet geteld** – artikels met stock of reservatie > 0 die nog niemand telde.
 4. **Nieuw of onbekend** – manueel toegevoegde artikels.
 5. **Tellijnen (detail)** – elke afzonderlijke telling, ook vervangen en ongedaan gemaakte (controlespoor).
 
-Verschil = geteld − BBT-stock bij telling. Waarde verschil = verschil × aankoopprijs.
+Verschil = geteld − verwacht, met verwacht = BBT vrij + gereserveerd bij telling. Waarde verschil = verschil × aankoopprijs.
 Staat de Excel open op de pc, dan kan de app ze niet overschrijven: sluit ze, de app probeert elke minuut opnieuw.
 Gebruik anders **Excel downloaden**.
 
@@ -63,4 +67,6 @@ Gebruik anders **Excel downloaden**.
 - Gratis ngrok: max. 20.000 aanvragen per maand (samen met de Stockviewer en Claude). De app is zuinig:
   de artikellijst wordt één keer per toestel geladen, zoeken gebeurt op het toestel zelf en updates komen via één open verbinding.
   Reken op een paar duizend aanvragen voor een volledige telling.
+- Reservaties instellen in `.env` (optioneel): `INVENTARIS_RESERVATIE_MAANDEN=24` (hoe ver terug orders gezocht worden)
+  en `INVENTARIS_RESERVATIE_TYPES=1,3,5,6` (1 werkorder, 3 leveringsbon, 5 bestelbon, 6 ticket).
 - Logboek: `C:\vag-bbt\logs\server.log` (regels met `INVENTARIS:`).

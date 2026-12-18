@@ -19,6 +19,7 @@ const PIN = "4321", ADMIN = "987654";
 
 // Verzonnen artikels (geen echte prijzen in de repo)
 const FIXTURE = process.env.INVENTARIS_FIXTURE || path.join(DATA, "artikels.json");
+const ORDERS = process.env.INVENTARIS_ORDERS_FIXTURE || path.join(DATA, "orders.json");
 if (!process.env.INVENTARIS_FIXTURE) {
   const a = (id, sku, name, stock, loc, prijs, extra = {}) => ({ id, stock_number: sku, stock_number_clean: sku.replace(/[^A-Za-z0-9]/g, ""), name, current_stock: String(stock), location: loc, location_name: null, purchase_price: String(prijs), barcode: sku.replace(/\s/g, ""), track_stock: 1, active: 1, ...extra });
   fs.writeFileSync(FIXTURE, JSON.stringify([
@@ -28,6 +29,14 @@ if (!process.env.INVENTARIS_FIXTURE) {
     a(4, "D000444", "testpomp", 1, "B/2/C", 250),
     a(5, "E000555", "werkuur", 0, "", 0, { track_stock: 0 }),
     a(6, "F000666", "inactief", 3, "A/1/A", 5, { active: 0 }),
+  ]));
+  // Reservaties: enkel open orders van het type werkorder/leveringsbon/bestelbon/ticket tellen mee.
+  const o = (id, nr, type, status, lijnen) => ({ id, order_number_full: nr, order_type: type, invoiced: status, order_content: lijnen.map(([sku, n]) => ({ product_id: sku, amount: n })) });
+  fs.writeFileSync(ORDERS, JSON.stringify([
+    o(1, "26-0001", 1, 2, [["C000333", 1], ["WU", 0.5]]),    // open werkorder → testlamp 1 gereserveerd
+    o(2, "26-0002", 1, 1, [["B000222", 4]]),                 // gefactureerd → telt niet
+    o(3, "26-0003", 4, 2, [["B000222", 2]]),                 // offerte → telt niet
+    o(1, "26-0001", 1, 2, [["C000333", 1]]),                 // zelfde order dubbel (overlappende maanden) → 1 keer
   ]));
 }
 
@@ -48,7 +57,7 @@ function client() {
 (async () => {
   const srv = spawn(process.execPath, [path.join(ROOT, "server", "http.js")], {
     env: { ...process.env, PUBLIC_URL: "https://test.example", ADMIN_PASSWORD: "x".repeat(16), INVENTARIS_PIN: PIN, INVENTARIS_ADMIN_PIN: ADMIN,
-      INVENTARIS_FIXTURE: FIXTURE, INVENTARIS_EXPORT_DIR: EXPORT, DATA_DIR: DATA, PORT: String(PORT), BBT_API_KEY: "", STOCK_PASSWORD: "" },
+      INVENTARIS_FIXTURE: FIXTURE, INVENTARIS_ORDERS_FIXTURE: ORDERS, INVENTARIS_EXPORT_DIR: EXPORT, DATA_DIR: DATA, PORT: String(PORT), BBT_API_KEY: "", STOCK_PASSWORD: "" },
     stdio: ["ignore", "ignore", "pipe"],
   });
   let log = ""; srv.stderr.on("data", (d) => (log += d));
@@ -72,7 +81,12 @@ function client() {
     const r = await jan("artikels");
     artikels = r.data.artikels;
     const ids = artikels.map((x) => x[0]).sort();
-    if (!process.env.INVENTARIS_FIXTURE) assert.deepEqual(ids, [1, 2, 3, 4]);
+    if (!process.env.INVENTARIS_FIXTURE) {
+      assert.deepEqual(ids, [1, 2, 3, 4]);
+      const lamp = artikels.find((x) => x[0] === 3), bout = artikels.find((x) => x[0] === 2);
+      assert.equal(lamp[6], 1, "testlamp: 1 gereserveerd"); assert.equal(lamp[7], "26-0001");
+      assert.equal(bout[6], 0, "gefactureerd/offerte telt niet");
+    }
     assert.ok(artikels.length > 0);
   });
   await t("eerste telling + BBT-stock bij telling bewaard", async () => {
@@ -135,13 +149,14 @@ function client() {
   await t("beheer: overzicht klopt", async () => {
     if (process.env.INVENTARIS_FIXTURE) return;
     const o = (await baas("beheer/overzicht")).data;
-    assert.equal(o.met_stock, 3);           // artikels 1, 2, 4
-    assert.equal(o.geteld_met_stock, 3);
+    assert.equal(o.met_stock, 4);           // artikels 1, 2, 4 + 3 (enkel gereserveerd)
+    assert.equal(o.met_reservatie, 1);
+    assert.equal(o.geteld_met_stock, 4);
     assert.equal(o.nog_te_tellen, 0);
     assert.equal(o.onbekend, 1);
-    // verschillen: art1 5−4=+1×10, art2 (10 of 9)−10, art3 1−0=+1×100, art4 1−1=0
+    // verschillen: art1 5−4=+1×10, art2 (10 of 9)−10, art3 1−(0 vrij + 1 gereserveerd)=0, art4 1−1=0
     const tel2 = (await jan("tellingen")).data.tellingen["2"].geteld;
-    assert.equal(o.waarde_netto, 10 + (tel2 - 10) * 0.5 + 100);
+    assert.equal(o.waarde_netto, 10 + (tel2 - 10) * 0.5);
     assert.deepEqual(o.tellers.map((x) => x.naam).sort(), ["Jan", "Piet"]);
   });
   await t("Excel exporteren + downloaden", async () => {
